@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Search and explore the PRA article reference graph.">
+    <title>PRA Graph Explorer</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <p class="eyebrow">Local document explorer</p>
+      <h1>PRA Graph Explorer</h1>
+      <p id="graph-status" role="status">Loading the article graph…</p>
+      <button id="overview-button" class="header-button" type="button" hidden>
+        Whole graph
+      </button>
+    </header>
+
+    <main>
+      <section class="search-panel" aria-labelledby="search-heading">
+        <h2 id="search-heading">Find an article</h2>
+        <label for="search-input">Search article number, title, Part, or text</label>
+        <input id="search-input" type="search" autocomplete="off"
+          placeholder="For example: 92, own funds, or capital ratio"
+          aria-controls="search-results">
+        <p id="search-summary" class="muted">Enter a search term to find articles.</p>
+      </section>
+
+      <div class="workspace">
+        <aside class="results-panel" aria-labelledby="results-heading">
+          <h2 id="results-heading">Results</h2>
+          <ol id="search-results" class="search-results"></ol>
+        </aside>
+
+        <article id="article-panel" class="article-panel" aria-live="polite"></article>
+      </div>
+    </main>
+  </body>
+</html>

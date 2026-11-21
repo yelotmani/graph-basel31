@@ -1,0 +1,439 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\setlist{nosep}
+\setlength{\parskip}{0.5em}
+\setlength{\parindent}{0pt}
+
+\title{PRA Interactive Graph\\Project and Design Documentation}
+\author{Graph PRA}
+\date{21 November 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document explains the purpose, design, and development rationale of a
+learning project for exploring a PRA regulatory text as an interactive graph.
+It is written for readers who want to understand both the system being built
+and why its design choices are being made. The project is at an early stage:
+proposed components are identified as design intentions, not as completed
+features.
+\end{abstract}
+
+\section{Purpose and learning goals}
+
+The project aims to make the PRA text searchable and explorable through an
+interactive graph that shows how articles refer to or otherwise relate to one
+another. The source document is
+\texttt{inputs/ps126app1.pdf}.
+
+This document is the reader-facing record of how the graph is built and why
+design choices are made. A project deliverable is to maintain this LaTeX
+document and compile it to PDF so it is easy to read and share.
+
+The application is also a practical way to learn:
+\begin{itemize}
+  \item graph concepts, including nodes, edges, and evidence for relationships;
+  \item how a ``second brain'' can organize information and make connections
+        discoverable; and
+  \item retrieval-augmented generation (RAG), especially retrieving a small
+        amount of relevant source text before generating an explanation.
+\end{itemize}
+
+The intended first version is a research and learning aid, not an authoritative
+legal or regulatory interpretation tool.
+
+\section{Source document and known constraints}
+
+The supplied PDF is 5,274,008 bytes and contains 492 pages. Its metadata names
+The Bank of England as author and gives the title
+``PRA RULEBOOK: CRR FIRMS: (CRR) INSTRUMENT 2026''. Visual inspection confirms
+repeated page headers, page numbering, tables, and regulatory text. Tables,
+formulae, and subscript or superscript notation are important content and must
+not be assumed to survive extraction correctly.
+
+An initial check with \texttt{pypdf} 7.1.1 found extractable text on all 492
+pages, approximately 1.37 million characters in ordinary text mode. The PDF
+opened with an empty password. This suggests that OCR is not the first
+extraction method to try, but does not establish that the text, reading order,
+tables, or notation are accurate.
+
+Representative pages were compared in ordinary and layout-preserving
+\texttt{pypdf} modes and visually checked against rendered pages. Ordinary
+text mode preserves useful Unicode on the sampled prose pages but flattens
+layout and may place repeated header text apart from the body. Layout mode
+better communicates table columns and formula placement using whitespace, but
+is still plain text and does not encode subscripts and superscripts as semantic
+structure. UTF-8-safe inspection of the sampled output found no Unicode
+replacement characters; earlier replacement-like glyphs were caused by
+printing unsupported characters to the Windows console.
+
+A comparison with PyMuPDF showed that its extracted text can include
+watermark-related fragments in the body, while its table detection did not
+reliably reconstruct the inspected table. On the inspected formula page, its
+text output also did not preserve all formula content cleanly. The additional
+dependency chain used for this comparison is heavier than \texttt{pypdf}.
+
+The inspected flowchart page demonstrates another boundary: text extraction
+can return labels while losing the boxes, arrows, and direction of the
+relationships. Complex tables, formulae, running headers, and diagrams
+therefore require checks against the rendered source. No text-only extraction
+is assumed to capture every visual relationship.
+
+The comparison covered PDF pages 1--2 (contents tables and repeated header),
+101 and 201 (formulae), 222 (flowchart), and 401 (table and subscripted
+formulae). These pages are initial test cases, not a statistically complete
+quality assessment of all 492 pages.
+
+\section{System overview}
+
+The planned system separates the source, extracted content, graph, and user
+experience:
+\begin{verbatim}
+Original PDF
+    |
+    v
+Page-aware, layout-conscious extraction
+    |
+    +--> Searchable source passages with page provenance
+    |
+    v
+Derived graph: article nodes and evidence-backed reference edges
+    |
+    v
+Interactive search and graph exploration
+    |
+    +--> Optional RAG explanations grounded in retrieved passages
+\end{verbatim}
+
+This separation is intentional. The PDF remains the source of truth; extracted
+content is a readable, inspectable working representation; and graph
+relationships are derived data that can be corrected and regenerated without
+changing the source.
+
+\section{Document extraction design}
+
+\subsection{Requirements}
+
+The extraction needs to support:
+\begin{itemize}
+  \item page-level provenance so a passage can be checked against the PDF;
+  \item repeated headers and page numbers without silently discarding them or
+        confusing them with article content;
+  \item table content with column relationships made inspectable;
+  \item formula characters and subscript or superscript notation, with
+        uncertainty made visible;
+  \item diagram labels and a way to consult their visual relationships; and
+  \item UTF-8 output that can be inspected without losing characters to a
+        console's legacy encoding.
+\end{itemize}
+
+\subsection{Proposed representation}
+
+The extraction is implemented in \texttt{scripts/extract\_pdf.py}. It writes
+one UTF-8 JSON Lines (JSONL) record per physical PDF page to
+\texttt{data/extracted/ps126app1.pages.jsonl}. The output is about 4.6 MB and
+contains 492 records. Each record has:
+\begin{itemize}
+  \item \texttt{physical\_page} and \texttt{page\_count};
+  \item \texttt{source\_pdf} and \texttt{source\_sha256}, identifying the input
+        document used to produce the record;
+  \item \texttt{repeated\_header} and \texttt{repeated\_watermark}, which retain
+        recurring page overlays detected in the source;
+  \item \texttt{body\_text}, the regular extraction with those detected
+        overlays removed for search; and
+  \item \texttt{text} and \texttt{layout\_text}, the unmodified ordinary and
+        layout-preserving \texttt{pypdf} outputs.
+\end{itemize}
+
+The repeated red notice is emitted by \texttt{pypdf} at the end of ordinary
+page text rather than in visual reading order, and it is absent from the
+layout-preserving output. It was present on all 492 pages in the same form, so
+the extraction records it separately. The recurring ``Effective from 1
+January 2027'' watermark is likewise kept as a separate field. Both overlays
+are excluded from \texttt{body\_text}, while the raw \texttt{text} field
+preserves the original extraction.
+
+One page per record keeps processing and inspection manageable without
+producing hundreds of separate files. The PDF remains the authority for visual
+details that text does not preserve. The JSONL is a readable, searchable
+working representation, not a lossless rendering of tables, formula layout,
+or diagrams.
+
+The extraction can be reproduced with
+\texttt{.venv/Scripts/python.exe scripts/extract\_pdf.py}. The sole direct
+dependency is pinned in \texttt{requirements.txt}.
+
+\subsection{Validation approach}
+
+Before relying on extracted content, compare representative pages against the
+rendered PDF, including prose, repeated headers, complex tables, formulae,
+subscript or superscript notation, and diagrams. Investigate replacement
+characters using UTF-8 output and, when useful, compare a second extraction
+library. Use OCR only for content that cannot be obtained as text, and verify
+OCR results visually. For diagrams and other layout-dependent content, retain
+the PDF page reference because extracted labels alone do not preserve spatial
+or directional relationships.
+
+The PDF remains necessary for visual checks because no plain-text or
+structured-text extraction format is guaranteed to reproduce every aspect of
+page layout.
+
+\section{Graph model}
+
+\subsection{Initial node and edge types}
+
+The initial graph is intended to use:
+\begin{itemize}
+  \item \textbf{Article nodes:} an article identifier, available heading or
+        title, extracted text, and one or more PDF page references.
+  \item \textbf{Reference edges:} a directed link from a source article to a
+        target article when the source explicitly refers to it.
+\end{itemize}
+
+Each edge should retain the reference text and its source location. Explicit
+references must be distinguishable from inferred or conceptual connections;
+the first version should not present an inference as though the regulation
+stated it directly.
+
+\subsection{First graph data}
+
+The initial graph is generated by \texttt{scripts/build\_graph.py} from the
+page-level JSONL extraction and saved as
+\texttt{data/graph/pra\_graph.json}. The first generated graph contains 283
+article nodes and 548 directed edges, grouped by source and target article.
+Each node is scoped by its Annex (for example,
+\texttt{annex-d-article-124a}) so that identical article numbers in different
+Parts do not collide. Node data includes its title, Part, starting page,
+source pages, and extracted article text. Edge data includes one or more
+source-page citations and short evidence excerpts.
+
+Article nodes are detected from uppercase ``Article N TITLE'' headings
+followed by article text, rather than from contents-page entries alone.
+Unqualified citations resolve only within the source Part. A citation that
+explicitly names another Part can resolve to that Part when its article node
+exists. Citations to the external CRR are excluded from graph edges.
+References that cannot be safely resolved are retained in a separate
+\texttt{unresolved\_references} list rather than being linked speculatively.
+
+The graph currently records 871 resolved article-reference mentions, 292
+unresolved citations, and 418 excluded external-CRR citations. These counts
+describe the current parser output, not a guarantee of legal completeness.
+The detector finds article-style headings in Annexes B--J, O, R, U, and W.
+Other Annexes use different structures or do not yield article-heading nodes
+under this first rule; their omission is a scope limitation, not evidence that
+they contain no meaningful rules or relationships.
+
+The graph is a first, reproducible model that needs continued review. The
+unresolved citations are intentionally retained without speculative links;
+detailed investigation and any evidence-supported corrections are deferred
+until later. The initial graph is limited to this PDF, so references to other
+PRA or CRR Parts remain outside its current scope. Automated links should be
+checked against the source before being treated as authoritative.
+
+\subsection{Why derive the graph separately?}
+
+The graph is an interpretation built from the extracted source, not a
+replacement for that source. Keeping it separate makes relationships
+inspectable and lets the graph be rebuilt if article detection or reference
+parsing improves. It also provides a clear path for learning the graph
+fundamentals: articles are nodes, and references are edges.
+
+\section{Search, exploration, and RAG}
+
+The first exploration experience should search the document and let a reader
+open an article, inspect its text and source location, and follow its graph
+connections. Search and graph links should expose enough evidence to verify
+their relevance against the PDF.
+
+RAG is a later, optional capability. In this project it means:
+\begin{enumerate}
+  \item retrieve the passages relevant to a question;
+  \item provide those passages, rather than the whole 492-page document, as
+        context to a language model; and
+  \item generate an explanation that identifies its supporting passages.
+\end{enumerate}
+
+Starting with retrieval before generation keeps the context smaller, makes the
+retrieval step visible for learning, and allows a reader to inspect the
+evidence. AI-generated explanations remain aids to exploration and must not be
+treated as authoritative advice.
+
+\section{Design rationale and open choices}
+
+\begin{description}[leftmargin=!,labelwidth=4.2cm]
+  \item[Keep the PDF unchanged.] Derived files are stored separately so the
+        original remains available for verification.
+  \item[Preserve page provenance.] Every extracted passage and graph
+        relationship should be traceable to a PDF page.
+  \item[Start with explicit references.] They provide a verifiable first edge
+        type; inferred connections can be considered separately later.
+  \item[Keep extraction and graph data separate.] Extraction records what was
+        read; the graph records derived structure. This separation supports
+        correction and regeneration.
+  \item[Retrieve before generating.] Search and evidence selection are useful
+        on their own and avoid sending the entire document as model context.
+  \item[Defer external processing.] No decision has been made to send the PDF
+        to an external AI service. Do not do so without explicit approval.
+\end{description}
+
+\subsection{Initial extraction recommendation}
+
+\textbf{Status: Implemented for the supplied PDF; visual limitations remain.}
+
+Use \texttt{pypdf} for ordinary and layout-preserving extraction. Store both
+views, searchable body text, repeated-header and watermark text, the physical
+page number, and source-file SHA-256 in one JSONL record per page. The current
+schema is implemented by \texttt{scripts/extract\_pdf.py}.
+
+\textbf{Reason:} ordinary text mode is a useful Unicode/search view, while
+layout mode better communicates alignment in inspected tables and formulae.
+The common page overlays are separated from searchable body text to reduce
+repeated search noise without discarding the raw extraction. One page per
+record remains compact and easy to inspect. A comparison showed PyMuPDF
+introducing watermark fragments and unreliable table reconstruction on the
+sampled pages, with a heavier dependency chain. Neither library alone preserves
+all visual meaning, so the original page remains necessary for verification.
+
+The implementation was validated for 492 sequential page records, non-empty
+text in both extraction modes, consistent overlay separation, source-file
+identity, absence of Unicode replacement characters, and deterministic output
+across two full runs. This validates the data structure and repeatability; it
+does not prove that every table cell or formula is laid out correctly.
+
+Still open are better structured extraction of tables and equations, broader
+visual quality assessment, and whether an external model will ever be used.
+These choices should be made from validation results and project needs rather
+than assumed in advance.
+
+\subsection{Initial graph-generation method}
+
+\textbf{Status: First graph generated; coverage and link resolution need review.}
+
+\texttt{scripts/build\_graph.py} detects article headings followed by numbered
+article text, scopes article IDs by Annex, and creates directed edges from
+explicit article citations. An unqualified citation is linked only within its
+source Part; an explicitly named Part may be used to resolve a cross-Part
+reference. External CRR citations are excluded. Citations without a safe
+target are stored separately as unresolved.
+
+\textbf{Reason:} article numbers can recur in different Parts, so globally
+keying nodes by number alone would merge distinct rules. Restricting
+unqualified references to the source Part and leaving unresolved references
+visible avoids silently guessing a destination. The current scope is this PDF;
+citations to other PRA/CRR Parts remain unresolved, and detailed investigation
+is deferred rather than silently expanding the source set. Keeping source
+pages and evidence excerpts lets readers check relationships against the PDF.
+
+The initial output contains 283 nodes, 548 distinct directed edges, 871
+resolved citations, 292 unresolved citations, and 418 excluded external-CRR
+citations. Unit tests cover contents-page filtering, same-Part edges,
+cross-Part links, lists of cited Articles, external CRR citations, unresolved
+references, and page provenance; all seven tests pass. The generated graph is a
+first model, not yet a verified complete representation of all PRA Parts.
+
+\section{Development approach}
+
+Development proceeds in stages, with each stage checked before later
+components depend on it:
+\begin{enumerate}
+  \item inspect the PDF and validate extraction on representative pages;
+  \item produce searchable, page-referenced text;
+  \item identify articles and explicit inter-article references;
+  \item build the interactive search and graph view;
+  \item evaluate retrieval and add grounded generation only if useful; and
+  \item test results against the source and document corrections.
+\end{enumerate}
+
+The detailed phase completion criteria are maintained in
+\texttt{PROJECT\_PLAN.md}. This document explains the system and the rationale
+behind its design; it should be updated when implementation changes or a
+design decision is confirmed.
+
+\subsection{First interactive explorer}
+
+The initial interface is a local, dependency-free browser application in
+\texttt{app/}. It fetches the generated graph JSON directly and does not send
+the PDF or graph to an external service. Search matches article numbers,
+titles, Part names, and extracted text. While a search is active, the whole
+graph remains visible and all matching article nodes are highlighted; selecting
+a search result opens its article view. Each article view puts a ``Position in
+document'' breadcrumb (Annex, Part, and Article) and the article's source-page
+range above the article neighborhood and extracted text, with a link to open
+the corresponding PDF page. The neighborhood is shown before the article text
+so the article's graph context is immediately visible when it opens.
+
+The start page presents every detected article node and resolved edge in a
+whole-graph overview grouped by Annex. Each article node is selectable, so the
+user chooses the starting point; text search offers another way to reach the
+same article view. The whole-graph overview uses faint links to prevent dense
+areas from obscuring the nodes.
+
+An article view focuses on one node and its citation neighborhood. Edges
+always point from the citing article to the cited article: incoming edges point
+toward the selected node, and outgoing edges point from it toward the cited
+node. The diagram pages incoming and outgoing neighbors independently in
+groups of eight, so high-degree articles do not become an unreadable wall of
+nodes. The connection lists retain every resolved edge and its page-specific
+evidence. Unresolved citations stay unlinked and unchanged, and the selected
+article's unresolved references are shown separately with their parser reason
+and source-page evidence.
+
+Both graph views provide zoom-in, zoom-out, and reset buttons. Zoom scales the
+SVG viewBox around its center, with lower and upper bounds to avoid losing the
+graph outside the viewport. The scale is bounded between 65\% and 300\%, and
+the current percentage is displayed beside the controls. The whole-graph
+overview and a selected article's neighborhood can therefore be enlarged or
+reduced independently.
+
+In the whole-graph overview, hovering over or keyboard-focusing a node
+highlights that article, its immediate neighbors, and the connecting edges,
+while dimming unrelated nodes. Clicking a node enlarges it briefly and
+transitions into its article view, where the focused citation subgraph is
+centered on that article. The ``Whole graph'' control in the article view
+returns to the overview. The interaction respects the operating system's
+reduced-motion preference.
+
+Run the local server from the project root with
+\verb|.\.venv\Scripts\python.exe -m http.server --bind 127.0.0.1 --directory . 8000|
+and open \texttt{http://127.0.0.1:8000/app/}. Binding to localhost keeps this
+development server available only on the local machine.
+
+\section{Current status}
+
+Phases 1 and 2 are complete for initial inspection and text extraction.
+\texttt{scripts/extract\_pdf.py} produced
+\texttt{data/extracted/ps126app1.pages.jsonl}: 492 page records, approximately
+4.6 MB. The output was parsed and checked for sequential page references,
+source hash, non-empty text, overlay separation, Unicode replacement
+characters, and deterministic reproduction.
+
+Phase 3 has produced the first graph at
+\texttt{data/graph/pra\_graph.json}: 283 article nodes and 548 distinct
+directed edges. Each node is scoped by Annex and carries page provenance and
+article text; each edge has citation evidence. Unresolved citations are kept
+separate and unchanged, and external CRR citations are excluded. Seven unit
+tests pass. The first dependency-free local browser explorer is in
+\texttt{app/}; it supports a selectable whole-graph start view, text search,
+article selection, PDF page links, paged citation-neighborhood visualization,
+and evidence for resolved connections.
+Coverage and resolution still need review: article-style nodes were detected
+only in Annexes B--J, O, R, U, and W, and the graph is not yet a complete,
+legally verified representation of the document.
+
+The extracted text supports search and article segmentation, but it does not
+reliably preserve table-cell structure, equation layout, or diagram arrows.
+Those details must remain verifiable against the corresponding PDF page.
+Investigation and correction of unresolved citations are intentionally
+deferred; the current unresolved records remain visible with their source
+evidence for possible future review. The next work is to try representative
+searches and article explorations, then improve usability or graph coverage
+based on those checks.
+
+\end{document}
