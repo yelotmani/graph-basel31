@@ -117,7 +117,10 @@ starting article. Citation arrows point from citer to cited article, and
 neighborhood diagrams page through eight nodes at a time to keep dense regions
 legible. Hovering or keyboard-focusing a whole-graph node highlights its
 immediate neighbors and links; selecting it animates a drill-down to the
-article's focused citation subgraph. A button in the article view returns to
+article's focused citation subgraph. The header provides an app-wide
+**Unresolved citations** view with category and text filters, source-article
+links, cited Article numbers, PDF pages, reasons, and evidence. A button in the
+article view returns to
 the whole-graph overview. Serve the project root locally with
 `.\.venv\Scripts\python.exe -m http.server --bind 127.0.0.1 --directory . 8000`,
 then open `http://127.0.0.1:8000/app/`.
@@ -139,6 +142,87 @@ then open `http://127.0.0.1:8000/app/`.
 
 **Learn:** how to evaluate a knowledge system rather than relying on plausible-sounding results.  
 **Complete when:** search results, graph connections, and citations can be checked against the source.
+
+**Ready to run:** Five manual explorer checks with current expected results
+are in `EVALUATION_TESTS.md`. Record failures or unclear results there before
+deciding whether to expand retrieval or correct graph extraction.
+
+**Evaluation fixes from the first run:**
+- Highlight every matching search term in the opened article text; preserve
+  only meaningful paragraph breaks and merge PDF extraction line wraps.
+- Review and compact Article 191's extracted text presentation so appendix
+  tables do not create an unnecessary blank or wrapped line for every PDF line.
+- Fixed qualified cross-Part citations when extracted text splits a Part name
+  across line breaks (for example Article 110 → Articles 148 and 150).
+- Support articles that begin with ordinary prose rather than a numbered clause
+  or `[Note:]`. This restored Article 185 at PDF page 141 and resolved its links
+  from Articles 184 and 191.
+
+### Sub-plan: structural gaps and hierarchy (review before implementation)
+
+**Part A — Find missing articles**
+1. Build a read-only audit that detects every `Article` heading in the extracted PDF,
+   normalizes Article suffixes such as `325a`/`325A`, and distinguishes real article
+   headings from table-of-contents entries and prose citations.
+2. Compare detected headings with graph node IDs by Annex and verify each candidate
+   against the PDF's physical page and nearby heading/body text.
+3. Prioritize candidate targets already cited by the graph. Preliminary candidates
+   include `202`, `217`, `225`, `325A`, `306`, `308`, and other unresolved cited
+   numbers; this list must be confirmed before changing the graph.
+4. Investigate repeated heading pairs in extracted text, for example a heading
+   followed immediately by the same heading before the first clause. Repeated
+   headings must not cause the article to be rejected as a bodyless contents entry.
+5. Add a parser regression test for every confirmed missing article, rebuild the
+   graph, and report exact before/after node, edge, and unresolved-reference counts.
+6. Categorize every unresolved citation using its explicitly named Part where
+   the nearby text supports one. Display the category with the source evidence
+   in the explorer. If no qualifier is present, label the record as unqualified
+   and identify its source Part; do not infer an external target from proximity
+   alone.
+7. Keep citations explicitly qualified to external Parts unresolved and grouped
+   by category for later investigation. This includes **Own Funds (CRR)** and
+   **Counterparty Credit Risk (CRR)**. The proposed virtual Annex for Own Funds
+   remains a later option; do not create external article nodes or invent
+   article text now. Continue to fix only confirmed extraction, qualification,
+   or graph-coverage errors.
+
+**Part B — Add sections and subsections**
+1. Identify structural heading patterns in the PDF, including `SECTION`,
+   `SUB-SECTION`, numbered headings, and headings embedded in article text.
+2. Add a hierarchy model with explicit types such as `part`, `section`,
+   `subsection`, and `article`, including parent relationships. Preserve the
+   existing annex-scoped article IDs for compatibility.
+3. Assign each article to its containing section/subsection based on PDF order,
+   and keep section/subsection text separate from article text rather than
+   duplicating it.
+4. Add hierarchy edges such as `contains`/`belongs_to`, while leaving citation
+   edges unchanged and visually distinct.
+5. Update the graph explorer with hierarchy navigation and breadcrumbs; do not
+   remove the current article neighborhood or evidence views.
+6. Add tests for Article 185 in `SUB-SECTION 3 VALIDATION OF INTERNAL ESTIMATES`,
+   including parent/subsection IDs, article boundaries, and no duplicate heading
+   text.
+
+**Acceptance criteria**
+- The PDF audit records which article-heading candidates are true articles,
+  table-of-contents duplicates, prose references, or genuinely absent bodies.
+- Every confirmed missing article appears once in the graph with its PDF page,
+  title, body, and resolved citations.
+- Sections and subsections are selectable and navigable in the hierarchy, with
+  Articles 184–191 checked for correct boundaries and containment.
+- Existing citation resolution and unresolved-citation handling remain intact.
+- Unit tests and browser manual tests pass after a rebuild.
+
+**Execution status:** Implementation started and parser/hierarchy support is
+present in the graph builder. Article 202, 217, and 225 are now restored as
+explicit provision-left-blank nodes; Article 306 and 308 were also restored.
+The latest rebuilt graph contains 298 articles, 633 citation edges, 89 hierarchy
+nodes, 287 hierarchy containment edges, 1,001 resolved citation mentions, and
+151 unresolved citations. Of those unresolved citations, 59 have an explicit
+named-Part category and 92 are unqualified and grouped by source Part. A further
+414 external-CRR citation mentions are excluded. Regression tests cover blank
+provisions, numbered clauses that start above one, section containment, and
+unresolved-citation categories.
 
 ## Working assumptions to revisit
 

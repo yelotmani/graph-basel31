@@ -38,6 +38,82 @@ class BuildGraphTests(unittest.TestCase):
         self.assertIn("Continued text", target["text"])
         self.assertEqual(target["source_pages"], [1, 2])
 
+    def test_accepts_article_starting_with_numbered_clause_not_clause_one(self) -> None:
+        graph = build_graph(
+            [
+                page(
+                    1,
+                    "Annex R\nSample Part\nArticle 306 TRADE EXPOSURES\n"
+                    "â€¦\n4. Calculate trade exposure amounts.\n",
+                )
+            ]
+        )
+
+        article_306 = next(
+            node for node in graph["nodes"]
+            if node["id"] == "annex-r-article-306"
+        )
+        self.assertIn("Calculate trade exposure amounts", article_306["text"])
+
+    def test_accepts_blank_provision_article_and_hierarchy(self) -> None:
+        graph = build_graph(
+            [
+                page(
+                    1,
+                    "Annex A\nSample Part\nSECTION 1 MAIN SECTION\n"
+                    "SUB-SECTION 2 SAMPLE SUBSECTION\n"
+                    "Article 202\n[Note: Provision left blank]\n"
+                    "Article 203 NEXT ARTICLE\n1. Body text.\n",
+                )
+            ]
+        )
+
+        article_202 = next(
+            node for node in graph["nodes"]
+            if node["id"] == "annex-a-article-202"
+        )
+        self.assertEqual(article_202["title"], "PROVISION LEFT BLANK")
+        self.assertEqual(article_202["text"], "[Note: Provision left blank]")
+        self.assertEqual(article_202["section"], "annex-a-section-1-main-section")
+        self.assertEqual(
+            article_202["subsection"],
+            "annex-a-subsection-2-sample-subsection",
+        )
+        self.assertTrue(
+            any(node["type"] == "section" for node in graph["hierarchy_nodes"])
+        )
+        self.assertTrue(
+            any(node["type"] == "subsection" for node in graph["hierarchy_nodes"])
+        )
+
+    def test_accepts_article_whose_body_starts_with_unnumbered_prose(self) -> None:
+        graph = build_graph(
+            [
+                page(
+                    1,
+                    "Annex A\nSample Part\nArticle 184 FIRST ARTICLE\n"
+                    "1. See Article 185.\n"
+                    "SUB-SECTION 3 VALIDATION\n"
+                    "Article 185 VALIDATION OF INTERNAL ESTIMATES\n"
+                    "An institution shall validate its internal estimates.\n",
+                )
+            ]
+        )
+
+        article_185 = next(
+            node for node in graph["nodes"]
+            if node["id"] == "annex-a-article-185"
+        )
+        self.assertEqual(article_185["title"], "VALIDATION OF INTERNAL ESTIMATES")
+        self.assertIn("An institution shall validate", article_185["text"])
+        self.assertTrue(
+            any(
+                edge["source"] == "annex-a-article-184"
+                and edge["target"] == "annex-a-article-185"
+                for edge in graph["edges"]
+            )
+        )
+
     def test_ignores_contents_entries_without_article_body(self) -> None:
         graph = build_graph(
             [
@@ -98,6 +174,31 @@ class BuildGraphTests(unittest.TestCase):
             "target_not_found_in_source_part",
         )
 
+    def test_resolves_part_qualified_articles_across_extracted_line_breaks(self) -> None:
+        graph = build_graph(
+            [
+                page(
+                    1,
+                    "Annex C\nGeneral Part\nArticle 110 FIRST ARTICLE\n"
+                    "1. Use Credit Risk:\nInternal Ratings Based Approach (CRR) Part Articles 148 and 150.\n",
+                ),
+                page(
+                    2,
+                    "Annex E\nCredit Risk: Internal Ratings Based Approach (CRR) Part\n"
+                    "Article 148 FIRST IRB ARTICLE\n1. Body.\n"
+                    "Article 150 SECOND IRB ARTICLE\n1. Body.\n",
+                ),
+            ]
+        )
+
+        targets = {
+            edge["target"]
+            for edge in graph["edges"]
+            if edge["source"] == "annex-c-article-110"
+        }
+        self.assertIn("annex-e-article-148", targets)
+        self.assertIn("annex-e-article-150", targets)
+
     def test_resolves_explicitly_named_part_and_article_lists(self) -> None:
         graph = build_graph(
             [
@@ -137,6 +238,53 @@ class BuildGraphTests(unittest.TestCase):
         self.assertEqual(
             graph["unresolved_references"][0]["reason"],
             "qualified_part_not_in_document",
+        )
+
+    def test_categorizes_unresolved_references_by_qualified_part(self) -> None:
+        graph = build_graph(
+            [
+                page(
+                    1,
+                    "Annex A\nGeneral Part\nArticle 1 SOURCE ARTICLE\n"
+                    "1. See point (c) of Own Funds (CRR) Part Article 62 and "
+                    "paragraph 2 of Counterparty Credit Risk (CRR) Part Article 274. "
+                    "See Article 395 of Large Exposures (CRR) Part. "
+                    "See Article 99.\n",
+                ),
+                page(
+                    2,
+                    "Annex B\nOwn Funds (CRR) Part\nArticle 1 OTHER ARTICLE\n1. Body.\n",
+                ),
+                page(
+                    3,
+                    "Annex R\nCounterparty Credit Risk (CRR) Part\n"
+                    "Article 1 OTHER ARTICLE\n1. Body.\n",
+                ),
+                page(
+                    4,
+                    "Annex S\nLarge Exposures (CRR) Part\n"
+                    "Article 1 OTHER ARTICLE\n1. Body.\n",
+                ),
+            ]
+        )
+
+        unresolved = {
+            record["cited_article"]: record
+            for record in graph["unresolved_references"]
+        }
+        self.assertEqual(unresolved["62"]["category"], "Own Funds (CRR)")
+        self.assertEqual(
+            unresolved["274"]["category"],
+            "Counterparty Credit Risk (CRR)",
+        )
+        self.assertEqual(unresolved["395"]["category"], "Large Exposures (CRR)")
+        self.assertEqual(
+            unresolved["99"]["category"],
+            "Unqualified / source Part: General",
+        )
+        self.assertEqual(
+            unresolved["99"]["category_source"],
+            "unqualified_source_part",
         )
 
 

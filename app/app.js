@@ -4,18 +4,19 @@ const searchSummary = document.querySelector("#search-summary");
 const resultsList = document.querySelector("#search-results");
 const articlePanel = document.querySelector("#article-panel");
 const overviewButton = document.querySelector("#overview-button");
+const unresolvedButton = document.querySelector("#unresolved-button");
 const pdfPath = "../inputs/ps126app1.pdf";
 const svgNamespace = "http://www.w3.org/2000/svg";
 const graphPageSize = 8;
 
 let graph;
 let nodesById;
+let hierarchyNodesById;
 let searchIndex;
 let selectedId;
 let matchingNodeIds = new Set();
+let likelyNodeIds = new Set();
 let activeSearchQuery = "";
-let incomingPage = 0;
-let outgoingPage = 0;
 let neighborhoodZoom = 1;
 
 function makeElement(tag, className, text) {
@@ -27,6 +28,41 @@ function makeElement(tag, className, text) {
 
 function articleDetail(node) {
   return `Annex ${node.part.annex} · page ${node.start_page}`;
+}
+
+function normalizeArticleText(text) {
+  const withUnixNewlines = text.replace(/\r\n?/g, "\n");
+  const parts = withUnixNewlines.split(/\n\s*\n+/);
+  return parts
+    .map((part) => part.split("\n").map((line) => line.trim()).filter(Boolean).join(" "))
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function appendHighlightedText(container, text, query) {
+  const normalized = normalizeArticleText(text);
+  const terms = String(query || "")
+    .trim()
+    .toLocaleLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .sort((left, right) => right.length - left.length);
+  if (terms.length === 0) {
+    container.textContent = normalized;
+    return;
+  }
+
+  const escaped = terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const pattern = new RegExp(`(${escaped.join("|")})`, "gi");
+  const parts = normalized.split(pattern);
+  for (const part of parts) {
+    if (!part) continue;
+    if (terms.some((term) => part.toLocaleLowerCase() === term)) {
+      container.append(makeElement("mark", "search-highlight", part));
+    } else {
+      container.append(document.createTextNode(part));
+    }
+  }
 }
 
 function pageRanges(pages) {
@@ -61,6 +97,7 @@ function renderSearch() {
   resultsList.replaceChildren();
   if (!query) {
     matchingNodeIds = new Set();
+    likelyNodeIds = new Set();
     searchSummary.textContent = "Enter a search term to find articles.";
     return;
   }
@@ -70,12 +107,24 @@ function renderSearch() {
     terms.every((term) => entry.text.includes(term))
   );
   const ordered = matches.sort((left, right) => {
-    const leftStarts = left.node.label.toLocaleLowerCase().startsWith(query);
-    const rightStarts = right.node.label.toLocaleLowerCase().startsWith(query);
-    return Number(rightStarts) - Number(leftStarts)
-      || left.node.start_page - right.node.start_page;
+    const leftLabel = left.node.label.toLocaleLowerCase();
+    const rightLabel = right.node.label.toLocaleLowerCase();
+    const leftScore = (left.node.id === query ? 100 : 0)
+      + (leftLabel === query ? 90 : 0)
+      + (leftLabel.startsWith(query) ? 70 : 0)
+      + terms.filter((term) => leftLabel.includes(term)).length * 12
+      + (terms.every((term) => leftLabel.includes(term)) ? 20 : 0);
+    const rightScore = (right.node.id === query ? 100 : 0)
+      + (rightLabel === query ? 90 : 0)
+      + (rightLabel.startsWith(query) ? 70 : 0)
+      + terms.filter((term) => rightLabel.includes(term)).length * 12
+      + (terms.every((term) => rightLabel.includes(term)) ? 20 : 0);
+    return rightScore - leftScore
+      || left.node.start_page - right.node.start_page
+      || leftLabel.localeCompare(rightLabel);
   });
   matchingNodeIds = new Set(ordered.map((entry) => entry.node.id));
+  likelyNodeIds = new Set(ordered.slice(0, 5).map((entry) => entry.node.id));
   const visible = ordered.slice(0, 30);
 
   searchSummary.textContent = ordered.length > visible.length
@@ -83,11 +132,17 @@ function renderSearch() {
     : `${ordered.length} matching article${ordered.length === 1 ? "" : "s"}.`;
 
   const fragment = document.createDocumentFragment();
-  for (const entry of visible) {
+  for (const [index, entry] of visible.entries()) {
     const item = document.createElement("li");
-    const button = makeElement("button", "result-button");
+    const button = makeElement(
+      "button",
+      likelyNodeIds.has(entry.node.id) ? "result-button likely-match" : "result-button",
+    );
     button.type = "button";
     button.setAttribute("aria-current", entry.node.id === selectedId ? "true" : "false");
+    if (likelyNodeIds.has(entry.node.id)) {
+      button.append(makeElement("span", "likely-label", `Most likely ${index + 1}`));
+    }
     button.append(
       makeElement("span", "result-title", entry.node.label),
       makeElement("span", "result-detail", articleDetail(entry.node)),
@@ -240,19 +295,13 @@ function renderNeighborhood(node, incoming, outgoing) {
   addSvgText(svg, 500, 25, "graph-caption", "SELECTED ARTICLE");
   addSvgText(svg, 850, 25, "graph-caption", "ARTICLES IT CITES");
 
-  const visibleIncoming = incoming.slice(
-    incomingPage * graphPageSize,
-    (incomingPage + 1) * graphPageSize,
-  );
-  const visibleOutgoing = outgoing.slice(
-    outgoingPage * graphPageSize,
-    (outgoingPage + 1) * graphPageSize,
-  );
+  const visibleIncoming = incoming.slice(0, graphPageSize);
+  const visibleOutgoing = outgoing.slice(0, graphPageSize);
 
   visibleIncoming.forEach((edge, index) => {
     const y = visibleIncoming.length === 1
       ? 250
-      : 45 + index * (410 / (visibleIncoming.length - 1));
+      : 75 + index * (350 / (visibleIncoming.length - 1));
     const line = document.createElementNS(svgNamespace, "line");
     line.setAttribute("class", "graph-edge incoming");
     line.setAttribute("x1", "280");
@@ -265,7 +314,7 @@ function renderNeighborhood(node, incoming, outgoing) {
   visibleOutgoing.forEach((edge, index) => {
     const y = visibleOutgoing.length === 1
       ? 250
-      : 45 + index * (410 / (visibleOutgoing.length - 1));
+      : 75 + index * (350 / (visibleOutgoing.length - 1));
     const line = document.createElementNS(svgNamespace, "line");
     line.setAttribute("class", "graph-edge outgoing");
     line.setAttribute("x1", "630");
@@ -279,14 +328,14 @@ function renderNeighborhood(node, incoming, outgoing) {
   visibleIncoming.forEach((edge, index) => {
     const y = visibleIncoming.length === 1
       ? 250
-      : 45 + index * (410 / (visibleIncoming.length - 1));
+      : 75 + index * (350 / (visibleIncoming.length - 1));
     addGraphNode(svg, 20, y, nodesById.get(edge.source));
   });
   addGraphNode(svg, 370, 250, node, true);
   visibleOutgoing.forEach((edge, index) => {
     const y = visibleOutgoing.length === 1
       ? 250
-      : 45 + index * (410 / (visibleOutgoing.length - 1));
+      : 75 + index * (350 / (visibleOutgoing.length - 1));
     addGraphNode(svg, 720, y, nodesById.get(edge.target));
   });
 
@@ -302,23 +351,6 @@ function sortedEdges(edges, nodeId) {
     return leftNode.start_page - rightNode.start_page
       || leftNode.label.localeCompare(rightNode.label);
   });
-}
-
-function createPager(label, total, page, onChange) {
-  const controls = makeElement("div", "graph-pager");
-  const first = total === 0 ? 0 : page * graphPageSize + 1;
-  const last = Math.min((page + 1) * graphPageSize, total);
-  controls.append(makeElement("span", "pager-count", `${label}: ${first}–${last} of ${total}`));
-  const previous = makeElement("button", "pager-button", "Previous");
-  previous.type = "button";
-  previous.disabled = page === 0;
-  previous.addEventListener("click", () => onChange(page - 1));
-  const next = makeElement("button", "pager-button", "Next");
-  next.type = "button";
-  next.disabled = last >= total;
-  next.addEventListener("click", () => onChange(page + 1));
-  controls.append(previous, next);
-  return controls;
 }
 
 function overviewPosition(nodes) {
@@ -353,6 +385,7 @@ function overviewPosition(nodes) {
 }
 
 function renderOverview() {
+  setUnresolvedView(false);
   selectedId = undefined;
   overviewButton.hidden = true;
   renderSearch();
@@ -371,7 +404,7 @@ function renderOverview() {
       "p",
       "graph-note",
       hasSearch
-        ? `${matchingCount} matching article${matchingCount === 1 ? "" : "s"} highlighted in the whole graph. Matching nodes are gold; select any node to open its citation subgraph.`
+        ? `${matchingCount} matching article${matchingCount === 1 ? "" : "s"}. The strongest matches are strongly highlighted in gold; select any node to open its citation subgraph.`
         : "This map includes every detected article and resolved citation link, grouped by Annex. Select a node to open it; search is also available above. The faint lines show the whole graph, while arrow direction and evidence are clearer in an article view.",
     ),
   );
@@ -451,8 +484,10 @@ function renderOverview() {
     const point = positions.get(node.id);
     const group = document.createElementNS(svgNamespace, "g");
     const nodeClasses = ["overview-node"];
-    if (hasSearch && matchingNodeIds.has(node.id)) {
-      nodeClasses.push("search-match");
+    if (hasSearch && likelyNodeIds.has(node.id)) {
+      nodeClasses.push("search-match", "likely-match");
+    } else if (hasSearch && matchingNodeIds.has(node.id)) {
+      nodeClasses.push("search-match", "secondary-match");
     } else if (hasSearch) {
       nodeClasses.push("search-non-match");
     }
@@ -496,7 +531,7 @@ function makeNeighborhoodSection(node, incoming, outgoing) {
     makeElement(
       "p",
       "graph-note",
-      "Arrows always point from the citing article to the cited article. Incoming and outgoing neighbors are paged in groups of eight; the complete connection lists and evidence remain below.",
+      "Arrows always point from the citing article to the cited article. The graph shows up to eight neighbors on each side; the complete connection lists and evidence remain below.",
     ),
   );
   section.append(
@@ -508,18 +543,6 @@ function makeNeighborhoodSection(node, incoming, outgoing) {
     ),
   );
 
-  const pagers = makeElement("div", "graph-pagers");
-  pagers.append(
-    createPager("Cited by", incoming.length, incomingPage, (page) => {
-      incomingPage = page;
-      updateNeighborhood(node, incoming, outgoing);
-    }),
-    createPager("Cites", outgoing.length, outgoingPage, (page) => {
-      outgoingPage = page;
-      updateNeighborhood(node, incoming, outgoing);
-    }),
-  );
-  section.append(pagers);
   return section;
 }
 
@@ -533,16 +556,6 @@ function updateNeighborhood(node, incoming, outgoing) {
       neighborhoodZoom,
       (zoom) => { neighborhoodZoom = zoom; },
     ),
-  );
-  section.querySelector(".graph-pagers").replaceChildren(
-    createPager("Cited by", incoming.length, incomingPage, (page) => {
-      incomingPage = page;
-      updateNeighborhood(node, incoming, outgoing);
-    }),
-    createPager("Cites", outgoing.length, outgoingPage, (page) => {
-      outgoingPage = page;
-      updateNeighborhood(node, incoming, outgoing);
-    }),
   );
 }
 
@@ -601,7 +614,11 @@ function renderUnresolvedReferences(records) {
         "",
         `${record.reference} · Article ${record.cited_article}`,
       ),
-      makeElement("p", "result-detail", record.reason.replaceAll("_", " ")),
+      makeElement(
+        "p",
+        "result-detail",
+        `${record.category} · ${record.reason.replaceAll("_", " ")}`,
+      ),
       createPdfLink(record.page, `PDF page ${record.page}`, "evidence-page"),
       makeElement("p", "evidence-text", record.evidence),
     );
@@ -611,12 +628,171 @@ function renderUnresolvedReferences(records) {
   return section;
 }
 
+function makeHierarchyBreadcrumb(node) {
+  if (!hierarchyNodesById) return null;
+  const entries = [];
+  if (node.section) entries.push(hierarchyNodesById.get(node.section));
+  if (node.subsection) entries.push(hierarchyNodesById.get(node.subsection));
+  entries.push(node);
+  const visible = entries.filter(Boolean);
+  if (visible.length === 0) return null;
+
+  const nav = makeElement("nav", "article-hierarchy");
+  nav.setAttribute("aria-label", "Article hierarchy");
+  const list = makeElement("ol", "hierarchy-breadcrumb");
+  for (const entry of visible) {
+    list.append(makeElement("li", "", entry.label));
+  }
+  nav.append(list);
+  return nav;
+}
+
+function setUnresolvedView(isUnresolvedView) {
+  const workspace = document.querySelector(".workspace");
+  const searchPanel = document.querySelector(".search-panel");
+  const resultsPanel = document.querySelector(".results-panel");
+  workspace.classList.toggle("unresolved-view", isUnresolvedView);
+  searchPanel.hidden = isUnresolvedView;
+  resultsPanel.hidden = isUnresolvedView;
+}
+
+function renderUnresolvedPage() {
+  if (!graph) return;
+  selectedId = undefined;
+  neighborhoodZoom = 1;
+  overviewButton.hidden = false;
+  setUnresolvedView(true);
+  articlePanel.replaceChildren();
+  articlePanel.classList.remove("drill-in");
+
+  const heading = makeElement("header", "article-heading");
+  heading.append(
+    makeElement("h2", "", `Unresolved citations (${graph.unresolved_references.length})`),
+  );
+
+  const backButton = makeElement("button", "back-to-overview", "← Whole graph");
+  backButton.type = "button";
+  backButton.addEventListener("click", () => {
+    history.pushState(null, "", location.pathname + location.search);
+    renderOverview();
+  });
+  heading.append(backButton);
+  articlePanel.append(heading);
+
+  const intro = makeElement(
+    "p",
+    "graph-note",
+    "These references were found in the source text but could not be linked safely to an article node. Use the category filter to review external or source-Part groups.",
+  );
+  articlePanel.append(intro);
+
+  const controls = makeElement("div", "unresolved-controls");
+  const categoryLabel = makeElement("label", "", "Category");
+  categoryLabel.htmlFor = "unresolved-category";
+  const categorySelect = makeElement("select", "unresolved-category");
+  categorySelect.id = "unresolved-category";
+
+  const categories = [...new Set(graph.unresolved_references.map((record) =>
+    record.category || "Uncategorized"
+  ))].sort((left, right) => left.localeCompare(right));
+  categorySelect.append(makeElement("option", "", "All categories"));
+  categorySelect.options[0].value = "";
+  for (const category of categories) {
+    const option = makeElement("option", "", category);
+    option.value = category;
+    categorySelect.append(option);
+  }
+
+  const searchLabel = makeElement("label", "", "Filter citations");
+  searchLabel.htmlFor = "unresolved-search";
+  const search = makeElement("input", "unresolved-search");
+  search.id = "unresolved-search";
+  search.type = "search";
+  search.placeholder = "Article, source article, category, or evidence";
+
+  controls.append(categoryLabel, categorySelect, searchLabel, search);
+  articlePanel.append(controls);
+
+  const summary = makeElement("p", "unresolved-summary", "");
+  const list = makeElement("ol", "unresolved-list");
+  articlePanel.append(summary, list);
+
+  function updateList() {
+    const category = categorySelect.value;
+    const terms = search.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const records = graph.unresolved_references.filter((record) => {
+      if (category && (record.category || "Uncategorized") !== category) return false;
+      if (terms.length === 0) return true;
+      const sourceNode = nodesById.get(record.source);
+      const searchable = [
+        record.cited_article,
+        record.reference,
+        record.reason,
+        record.category,
+        record.evidence,
+        record.page,
+        sourceNode?.label,
+        sourceNode?.part?.name,
+      ].join(" ").toLocaleLowerCase();
+      return terms.every((term) => searchable.includes(term));
+    });
+
+    summary.textContent = `${records.length} of ${graph.unresolved_references.length} unresolved citation${records.length === 1 ? "" : "s"}`;
+    list.replaceChildren();
+
+    if (records.length === 0) {
+      list.append(makeElement("li", "unresolved-empty", "No citations match the current filters."));
+      return;
+    }
+
+    for (const record of records) {
+      const item = makeElement("li", "unresolved-record");
+      const top = makeElement("div", "unresolved-record-top");
+
+      const category = makeElement(
+        "span",
+        "category-badge",
+        record.category || "Uncategorized",
+      );
+      top.append(category);
+
+      const cited = makeElement("strong", "", `Article ${record.cited_article}`);
+      top.append(cited);
+
+      const sourceNode = nodesById.get(record.source);
+      const sourceLine = makeElement("div", "unresolved-source");
+      sourceLine.append(makeElement("span", "", "Cited by: "));
+      if (sourceNode) {
+        const sourceButton = makeElement("button", "unresolved-source-button", sourceNode.label);
+        sourceButton.type = "button";
+        sourceButton.addEventListener("click", () => {
+          history.pushState(null, "", `${location.pathname}${location.search}#article=${encodeURIComponent(sourceNode.id)}`);
+          selectArticle(sourceNode.id);
+        });
+        sourceLine.append(sourceButton);
+      } else {
+        sourceLine.append(document.createTextNode(record.source));
+      }
+      sourceLine.append(createPdfLink(record.page, ` · PDF page ${record.page}`, "evidence-page"));
+
+      const reason = makeElement("p", "unresolved-reason", record.reason.replaceAll("_", " "));
+      const evidence = makeElement("p", "unresolved-evidence", record.evidence);
+
+      item.append(top, sourceLine, reason, evidence);
+      list.append(item);
+    }
+  }
+
+  categorySelect.addEventListener("change", updateList);
+  search.addEventListener("input", updateList);
+  updateList();
+}
+
 function selectArticle(id) {
   const node = nodesById.get(id);
   if (!node) return;
+  setUnresolvedView(false);
   selectedId = id;
-  incomingPage = 0;
-  outgoingPage = 0;
   neighborhoodZoom = 1;
   overviewButton.hidden = false;
   renderSearch();
@@ -629,7 +805,10 @@ function selectArticle(id) {
   const titleBlock = document.createElement("div");
   const backButton = makeElement("button", "back-to-overview", "← Whole graph");
   backButton.type = "button";
-  backButton.addEventListener("click", renderOverview);
+  backButton.addEventListener("click", () => {
+    history.pushState(null, "", location.pathname + location.search);
+    renderOverview();
+  });
   titleBlock.append(
     backButton,
     makeElement("h2", "", node.label),
@@ -638,22 +817,8 @@ function selectArticle(id) {
     titleBlock,
   );
   articlePanel.append(heading);
-
-  const position = makeElement("nav", "document-position");
-  position.setAttribute("aria-label", "Position in document");
-  position.append(makeElement("p", "position-label", "Position in document"));
-  const breadcrumb = makeElement("ol", "position-breadcrumb");
-  breadcrumb.append(
-    makeElement("li", "", `Annex ${node.part.annex}`),
-    makeElement("li", "", node.part.name),
-    makeElement("li", "", `Article ${node.article_number}`),
-  );
-  position.append(
-    breadcrumb,
-    makeElement("p", "position-pages", `PDF pages: ${pageRanges(node.source_pages)}`),
-    createPdfLink(node.start_page, `Open PDF at page ${node.start_page}`, "source-link"),
-  );
-  articlePanel.append(position);
+  const hierarchy = makeHierarchyBreadcrumb(node);
+  if (hierarchy) articlePanel.append(hierarchy);
 
   const incoming = sortedEdges(
     graph.edges.filter((edge) => edge.target === id),
@@ -665,8 +830,9 @@ function selectArticle(id) {
   );
   articlePanel.append(makeNeighborhoodSection(node, incoming, outgoing));
 
-  const text = makeElement("pre", "article-text", node.text);
+  const text = makeElement("div", "article-text");
   text.setAttribute("aria-label", "Extracted article text");
+  appendHighlightedText(text, node.text, activeSearchQuery);
   articlePanel.append(text);
 
   const connections = makeElement("section", "connections-section");
@@ -683,12 +849,15 @@ function selectArticle(id) {
 
 async function loadGraph() {
   try {
-    const response = await fetch("../data/graph/pra_graph.json");
+    const response = await fetch(`../data/graph/pra_graph.json?v=${Date.now()}`);
     if (!response.ok) {
       throw new Error(`Graph request failed with HTTP ${response.status}`);
     }
     graph = await response.json();
     nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
+    hierarchyNodesById = new Map(
+      (graph.hierarchy_nodes || []).map((node) => [node.id, node]),
+    );
     searchIndex = graph.nodes.map((node) => ({
       node,
       text: [
@@ -697,6 +866,8 @@ async function loadGraph() {
         node.title,
         node.label,
         node.part.name,
+        hierarchyNodesById.get(node.section)?.title,
+        hierarchyNodesById.get(node.subsection)?.title,
         node.text,
       ].join(" ").toLocaleLowerCase(),
     }));
@@ -704,9 +875,29 @@ async function loadGraph() {
       `${graph.stats.node_count} articles · ${graph.stats.edge_count} resolved links · `
       + `${graph.stats.unresolved_reference_count} citations kept unresolved`;
     searchInput.disabled = false;
-    overviewButton.addEventListener("click", renderOverview);
+    overviewButton.addEventListener("click", () => {
+      history.pushState(null, "", location.pathname + location.search);
+      renderOverview();
+    });
+    unresolvedButton.addEventListener("click", () => {
+      location.hash = "unresolved";
+    });
     searchInput.addEventListener("input", handleSearchInput);
-    renderOverview();
+
+    const applyRoute = () => {
+      if (location.hash === "#unresolved") {
+        renderUnresolvedPage();
+        return;
+      }
+      if (location.hash.startsWith("#article=")) {
+        const id = decodeURIComponent(location.hash.slice("#article=".length));
+        selectArticle(id);
+        return;
+      }
+      renderOverview();
+    };
+    window.addEventListener("hashchange", applyRoute);
+    applyRoute();
   } catch (error) {
     graphStatus.textContent = "Could not load the graph data.";
     searchSummary.textContent = error instanceof Error ? error.message : String(error);
